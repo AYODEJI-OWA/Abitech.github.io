@@ -1,0 +1,16 @@
+# Supabase CLI settings for the AbiMart backend.
+# Link to your hosted project with: supabase link --project-ref <your-ref>
+
+project_id = "abimart"
+
+# The shop calls these without a signed-in user, and Paystack calls the
+# webhook with no Supabase token at all, so JWT checks are off. Each function
+# validates its own input; the webhook checks Paystack's signature.
+[functions.create-order]
+verify_jwt = false
+
+[functions.verify-order]
+verify_jwt = false
+
+[functions.paystack-webhook]
+verify_jwt = false

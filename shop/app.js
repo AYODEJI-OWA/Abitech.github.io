@@ -1,13 +1,30 @@
 (function () {
   "use strict";
 
-  const CFG = window.STORE_CONFIG;
-  const PRODUCTS = window.PRODUCTS;
-  const byId = Object.fromEntries(PRODUCTS.map(p => [p.id, p]));
+  // ---------- Mode ----------
+  // With Supabase configured in config.js the shop loads products from the
+  // database and takes real payments through Paystack. Without it, it runs on
+  // the sample data in products.js and checkout is simulated.
+  const BACKEND = window.BACKEND || {};
+  const API = BACKEND.supabaseUrl && BACKEND.supabaseAnonKey
+    ? { url: BACKEND.supabaseUrl.replace(/\/+$/, ""), key: BACKEND.supabaseAnonKey }
+    : null;
+
+  let CFG = { ...window.STORE_CONFIG };
+  let PRODUCTS = [];
+  let byId = {};
+
   const $ = (sel, root = document) => root.querySelector(sel);
-  const money = new Intl.NumberFormat(CFG.locale, { style: "currency", currency: CFG.currency });
-  const fmt = n => money.format(n);
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  let money;
+  const fmt = n => money.format(n);
+  function setCurrency() {
+    // Whole amounts show without decimals (₦185,000); fractions show kobo.
+    const whole = new Intl.NumberFormat(CFG.locale, { style: "currency", currency: CFG.currency, maximumFractionDigits: 0 });
+    const exact = new Intl.NumberFormat(CFG.locale, { style: "currency", currency: CFG.currency, minimumFractionDigits: 2 });
+    money = { format: n => (Number.isInteger(Math.round(n * 100) / 100) ? whole : exact).format(n) };
+  }
+  setCurrency();
 
   // ---------- Storage (safe in private mode) ----------
   const store = {
@@ -24,13 +41,66 @@
     cart: store.get("abimart.cart", {}),        // { productId: qty }
     wishlist: new Set(store.get("abimart.wish", [])),
     promo: null,                                 // { code, rate }
-    wishOnly: false
+    wishOnly: false,
+    loaded: false
   };
-  // Drop cart entries for products that no longer exist or are out of stock.
-  for (const id of Object.keys(state.cart)) {
-    const p = byId[id];
-    if (!p || p.stock === 0) delete state.cart[id];
-    else state.cart[id] = Math.min(state.cart[id], p.stock);
+
+  // ---------- Backend calls ----------
+  function apiHeaders(extra = {}) {
+    return { apikey: API.key, Authorization: `Bearer ${API.key}`, ...extra };
+  }
+  async function rest(path, init = {}) {
+    const res = await fetch(`${API.url}/rest/v1/${path}`, { ...init, headers: apiHeaders(init.headers) });
+    if (!res.ok) throw Object.assign(new Error(`Request failed (${res.status})`), { status: res.status });
+    return res.status === 204 || res.status === 201 ? null : res.json();
+  }
+  async function callFunction(name, body) {
+    const res = await fetch(`${API.url}/functions/v1/${name}`, {
+      method: "POST",
+      headers: apiHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(body)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(data.error || "Something went wrong. Please try again."), { status: res.status });
+    return data;
+  }
+
+  async function loadCatalog() {
+    if (!API) {
+      PRODUCTS = window.PRODUCTS;
+      return;
+    }
+    const [products, settings] = await Promise.all([
+      rest("products?select=id,name,category,description,price,old_price,rating,reviews,stock,art,hue&order=sort_order.asc,name.asc"),
+      rest("store_settings?select=currency,free_shipping_over,shipping_fee,tax_rate")
+    ]);
+    PRODUCTS = products.map(p => ({
+      id: p.id, name: p.name, category: p.category, description: p.description,
+      price: Number(p.price), oldPrice: p.old_price === null ? null : Number(p.old_price),
+      rating: Number(p.rating), reviews: p.reviews, stock: p.stock, art: p.art, hue: p.hue
+    }));
+    const s = settings[0];
+    if (s) {
+      CFG = {
+        ...CFG,
+        currency: s.currency,
+        freeShippingOver: Number(s.free_shipping_over),
+        shippingFee: Number(s.shipping_fee),
+        taxRate: Number(s.tax_rate)
+      };
+      setCurrency();
+    }
+  }
+
+  function indexProducts() {
+    byId = Object.fromEntries(PRODUCTS.map(p => [p.id, p]));
+    // Drop cart entries for products that no longer exist or are out of stock.
+    for (const id of Object.keys(state.cart)) {
+      const p = byId[id];
+      if (!p || p.stock === 0) delete state.cart[id];
+      else state.cart[id] = Math.min(state.cart[id], p.stock);
+    }
+    saveCart();
   }
 
   // ---------- Product illustrations (inline SVG, no external images) ----------
@@ -55,14 +125,15 @@
     glasses: `<circle cx="66" cy="108" r="26" ${W}/><circle cx="134" cy="108" r="26" ${W}/><path d="M92 104q8-8 16 0M40 100l-10-16M160 100l10-16" ${S}/>`
   };
   function art(p) {
-    const g = `g${p.id}`;
-    return `<svg viewBox="0 0 200 200" role="img" aria-label="${esc(p.name)}" style="color:hsl(${p.hue} 60% 30%)">
+    const g = `g${esc(p.id)}`;
+    const hue = Number(p.hue) || 0;
+    return `<svg viewBox="0 0 200 200" role="img" aria-label="${esc(p.name)}" style="color:hsl(${hue} 60% 30%)">
       <defs><linearGradient id="${g}" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="hsl(${p.hue} 75% 66%)"/><stop offset="1" stop-color="hsl(${(p.hue + 35) % 360} 70% 48%)"/>
+        <stop offset="0" stop-color="hsl(${hue} 75% 66%)"/><stop offset="1" stop-color="hsl(${(hue + 35) % 360} 70% 48%)"/>
       </linearGradient></defs>
       <rect width="200" height="200" fill="url(#${g})"/>
       <circle cx="160" cy="36" r="60" fill="#fff" opacity=".08"/>
-      ${ART[p.art] || ""}
+      ${ART[p.art] || ART.bag}
     </svg>`;
   }
   const stars = r => {
@@ -72,7 +143,7 @@
   const heart = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/></svg>';
 
   // ---------- Catalog ----------
-  const categories = ["All", ...new Set(PRODUCTS.map(p => p.category)), "On sale"];
+  let categories = ["All"];
 
   function renderCategories() {
     $("#categories").innerHTML = categories.map(c =>
@@ -101,6 +172,7 @@
   }
 
   function renderGrid() {
+    if (!state.loaded) return;
     const list = filtered();
     $("#grid").innerHTML = list.map(p => {
       const off = p.oldPrice ? Math.round((1 - p.price / p.oldPrice) * 100) : 0;
@@ -108,17 +180,17 @@
       const wished = state.wishlist.has(p.id);
       return `<article class="card">
         <div class="card-media">
-          <button class="media-btn" data-open="${p.id}" aria-label="View ${esc(p.name)}">${art(p)}</button>
+          <button class="media-btn" data-open="${esc(p.id)}" aria-label="View ${esc(p.name)}">${art(p)}</button>
           ${out ? '<span class="tag out">Sold out</span>' : off ? `<span class="tag">-${off}%</span>` : ""}
-          <button class="wish ${wished ? "on" : ""}" data-wish="${p.id}" aria-pressed="${wished}" aria-label="${wished ? "Remove from" : "Add to"} wishlist">${heart}</button>
+          <button class="wish ${wished ? "on" : ""}" data-wish="${esc(p.id)}" aria-pressed="${wished}" aria-label="${wished ? "Remove from" : "Add to"} wishlist">${heart}</button>
         </div>
         <div class="card-body">
           <span class="card-cat">${esc(p.category)}</span>
-          <button class="card-title" data-open="${p.id}">${esc(p.name)}</button>
+          <button class="card-title" data-open="${esc(p.id)}">${esc(p.name)}</button>
           <div class="rating">${stars(p.rating)} <span>${p.rating} (${p.reviews})</span></div>
           <div class="price-line"><span class="price">${fmt(p.price)}</span>${p.oldPrice ? `<span class="old">${fmt(p.oldPrice)}</span>` : ""}</div>
           <div class="card-foot">
-            <button class="btn ${out ? "btn-ghost" : "btn-primary"}" data-add="${p.id}" ${out ? "disabled" : ""}>${out ? "Out of stock" : "Add to cart"}</button>
+            <button class="btn ${out ? "btn-ghost" : "btn-primary"}" data-add="${esc(p.id)}" ${out ? "disabled" : ""}>${out ? "Out of stock" : "Add to cart"}</button>
           </div>
         </div>
       </article>`;
@@ -126,7 +198,7 @@
     const label = state.wishOnly ? "in your wishlist" : state.category === "All" ? "" : `in ${state.category}`;
     $("#result-count").textContent = `${list.length} product${list.length === 1 ? "" : "s"} ${label}`.trim();
     $("#empty").hidden = list.length > 0;
-    $("#empty p").textContent = state.wishOnly ? "Your wishlist is empty. Tap the heart on any product to save it." : "No products match your search.";
+    $("#empty-msg").textContent = state.wishOnly ? "Your wishlist is empty. Tap the heart on any product to save it." : "No products match your search.";
   }
 
   function setCategory(cat) {
@@ -138,15 +210,19 @@
   }
 
   // ---------- Cart ----------
+  // Totals use the same formula as the server (supabase/functions/_shared/pricing.ts),
+  // in kobo, so the preview matches what Paystack charges.
+  const toMinor = n => Math.round(Number(n) * 100);
   const cartQty = () => Object.values(state.cart).reduce((a, b) => a + b, 0);
   const subtotal = () => Object.entries(state.cart).reduce((sum, [id, q]) => sum + byId[id].price * q, 0);
   function totals() {
-    const sub = subtotal();
-    const discount = state.promo ? sub * state.promo.rate : 0;
+    const sub = Object.entries(state.cart).reduce((sum, [id, q]) => sum + toMinor(byId[id].price) * q, 0);
+    const discount = Math.round(sub * (state.promo ? state.promo.rate : 0));
     const afterDiscount = sub - discount;
-    const shipping = sub === 0 || afterDiscount >= CFG.freeShippingOver ? 0 : CFG.shippingFee;
-    const tax = afterDiscount * CFG.taxRate;
-    return { sub, discount, shipping, tax, total: afterDiscount + shipping + tax };
+    const shipping = sub === 0 || afterDiscount >= toMinor(CFG.freeShippingOver) ? 0 : toMinor(CFG.shippingFee);
+    const tax = Math.round(afterDiscount * CFG.taxRate);
+    const m = n => n / 100;
+    return { sub: m(sub), discount: m(discount), shipping: m(shipping), tax: m(tax), total: m(afterDiscount + shipping + tax) };
   }
 
   function saveCart() { store.set("abimart.cart", state.cart); }
@@ -179,7 +255,7 @@
     badge.hidden = count === 0;
     $("#cart-btn").setAttribute("aria-label", `Open cart, ${count} item${count === 1 ? "" : "s"}`);
 
-    const entries = Object.entries(state.cart);
+    const entries = Object.entries(state.cart).filter(([id]) => byId[id]);
     $("#cart-items").innerHTML = entries.length === 0
       ? `<div class="cart-empty"><p>Your cart is empty.</p><button class="btn btn-ghost" data-close>Start shopping</button></div>`
       : entries.map(([id, q]) => {
@@ -193,16 +269,16 @@
             <div class="line-right">
               <strong>${fmt(p.price * q)}</strong>
               <div class="qty">
-                <button data-dec="${id}" aria-label="Decrease ${esc(p.name)}">−</button>
+                <button data-dec="${esc(id)}" aria-label="Decrease ${esc(p.name)}">−</button>
                 <span aria-label="Quantity">${q}</span>
-                <button data-inc="${id}" aria-label="Increase ${esc(p.name)}" ${q >= p.stock ? "disabled" : ""}>+</button>
+                <button data-inc="${esc(id)}" aria-label="Increase ${esc(p.name)}" ${q >= p.stock ? "disabled" : ""}>+</button>
               </div>
-              <button class="remove" data-remove="${id}">Remove</button>
+              <button class="remove" data-remove="${esc(id)}">Remove</button>
             </div>
           </div>`;
         }).join("");
 
-    const sub = subtotal();
+    const sub = state.loaded ? subtotal() : 0;
     $("#cart-footer").hidden = entries.length === 0;
     $("#cart-subtotal").textContent = fmt(sub);
     const left = CFG.freeShippingOver - sub;
@@ -240,7 +316,7 @@
     } else {
       el.hidden = false;
     }
-    const focusable = el.querySelector("button, input, select");
+    const focusable = el.querySelector("button:not([hidden]), input, select");
     if (focusable) setTimeout(() => focusable.focus(), 50);
   }
   function closePanel() {
@@ -254,13 +330,14 @@
     openLayer = null;
     $("#overlay").hidden = true;
     document.body.classList.remove("locked");
-    if (lastFocus) lastFocus.focus();
+    if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
   }
 
   // ---------- Product modal ----------
   let modalProduct = null;
   function openProduct(id) {
     const p = byId[id];
+    if (!p) return;
     modalProduct = p;
     $("#pm-art").innerHTML = art(p);
     $("#pm-cat").textContent = p.category;
@@ -291,6 +368,7 @@
     $("#sum-discount-row").hidden = !t.discount;
     $("#sum-discount").textContent = `−${fmt(t.discount)}`;
     $("#sum-shipping").textContent = t.shipping ? fmt(t.shipping) : "Free";
+    $("#sum-tax-label").textContent = `VAT (${+(CFG.taxRate * 100).toFixed(2)}%)`;
     $("#sum-tax").textContent = fmt(t.tax);
     $("#sum-total").textContent = fmt(t.total);
   }
@@ -299,59 +377,59 @@
     if (cartQty() === 0) return;
     $("#checkout-form").hidden = false;
     $("#confirmation").hidden = true;
+    setPlacing(false);
     renderSummary();
     openPanel($("#checkout-modal"));
   }
 
-  function applyPromo() {
+  async function applyPromo() {
     const code = $("#promo").value.trim().toUpperCase();
     const msg = $("#promo-msg");
-    const rate = CFG.promoCodes[code];
+    const btn = $("#promo-apply");
+    if (!code) { state.promo = null; msg.textContent = ""; renderSummary(); return; }
+    let rate = null;
+    btn.disabled = true;
+    try {
+      if (API) {
+        const r = await rest("rpc/check_promo", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ p_code: code })
+        });
+        rate = r === null ? null : Number(r);
+      } else {
+        rate = CFG.promoCodes[code] ?? null;
+      }
+    } catch {
+      msg.textContent = "Couldn't check that code. Please try again.";
+      msg.className = "promo-msg err";
+      return;
+    } finally {
+      btn.disabled = false;
+    }
     if (rate) {
       state.promo = { code, rate };
       msg.textContent = `${code} applied: ${Math.round(rate * 100)}% off`;
       msg.className = "promo-msg ok";
     } else {
       state.promo = null;
-      msg.textContent = code ? "That code isn't valid." : "";
+      msg.textContent = "That code isn't valid.";
       msg.className = "promo-msg err";
     }
     renderSummary();
   }
 
-  const luhn = num => {
-    const digits = num.replace(/\D/g, "");
-    if (digits.length < 12 || digits.length > 19) return false;
-    let sum = 0;
-    for (let i = 0; i < digits.length; i++) {
-      let d = +digits[digits.length - 1 - i];
-      if (i % 2) { d *= 2; if (d > 9) d -= 9; }
-      sum += d;
-    }
-    return sum % 10 === 0;
-  };
-  const validExpiry = v => {
-    const m = /^(\d{2})\s*\/\s*(\d{2})$/.exec(v.trim());
-    if (!m) return false;
-    const month = +m[1], year = 2000 + +m[2];
-    if (month < 1 || month > 12) return false;
-    const now = new Date();
-    return year > now.getFullYear() || (year === now.getFullYear() && month >= now.getMonth() + 1);
-  };
-
+  const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   function validateCheckout(form) {
     const f = form.elements;
     const checks = [
       [f.name, v => v.trim().length >= 2],
-      [f.email, v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)],
+      [f.email, v => EMAIL.test(v.trim())],
       [f.address, v => v.trim().length >= 4],
       [f.city, v => v.trim().length >= 2],
       [f.zip, v => v.trim().length >= 3],
       [f.country, v => v.trim().length >= 2]
     ];
-    if (f.pay.value === "card") {
-      checks.push([f.card, luhn], [f.exp, validExpiry], [f.cvc, v => /^\d{3,4}$/.test(v.trim())]);
-    }
     let firstBad = null;
     for (const [input, ok] of checks) {
       const good = ok(input.value);
@@ -359,29 +437,113 @@
       input.setAttribute("aria-invalid", String(!good));
       if (!good && !firstBad) firstBad = input;
     }
-    [f.card, f.exp, f.cvc].forEach(i => { if (f.pay.value !== "card") { i.classList.remove("invalid"); i.removeAttribute("aria-invalid"); } });
     if (firstBad) { firstBad.focus(); toast("Please check the highlighted fields"); }
     return !firstBad;
   }
 
-  function placeOrder(form) {
-    const id = "AM-" + Date.now().toString(36).toUpperCase().slice(-6);
-    const t = totals();
-    const orders = store.get("abimart.orders", []);
-    orders.push({ id, date: new Date().toISOString(), items: { ...state.cart }, total: +t.total.toFixed(2) });
-    store.set("abimart.orders", orders);
-    $("#order-id").textContent = id;
-    $("#order-email").textContent = form.elements.email.value;
-    form.hidden = true;
+  function setPlacing(on) {
+    const btn = $("#place-order");
+    btn.disabled = on;
+    btn.textContent = on ? "Taking you to Paystack…" : API ? "Pay with Paystack" : "Place demo order";
+  }
+
+  function showResult(kind, title, html) {
+    const icon = $("#conf-icon");
+    icon.className = `check ${kind}`;
+    icon.textContent = kind === "ok" ? "✓" : kind === "wait" ? "…" : "!";
+    $("#conf-title").textContent = title;
+    $("#conf-msg").innerHTML = html;
+    $("#checkout-form").hidden = true;
     $("#confirmation").hidden = false;
+    if (openLayer !== $("#checkout-modal")) openPanel($("#checkout-modal"));
+    setTimeout(() => $("#confirmation button").focus(), 60);
+  }
+
+  function clearCart() {
     state.cart = {};
     state.promo = null;
     $("#promo").value = "";
     $("#promo-msg").textContent = "";
-    form.reset();
     saveCart();
     renderCart();
-    $("#confirmation button").focus();
+  }
+
+  async function placeOrder(form) {
+    const f = form.elements;
+    const customer = {
+      name: f.name.value.trim(), email: f.email.value.trim(), phone: f.phone.value.trim(),
+      address: f.address.value.trim(), city: f.city.value.trim(), zip: f.zip.value.trim(), country: f.country.value.trim()
+    };
+
+    if (!API) {
+      // Demo mode: nothing is charged; the order is kept in this browser only.
+      const id = "AM-" + Date.now().toString(36).toUpperCase().slice(-6);
+      const orders = store.get("abimart.orders", []);
+      orders.push({ id, date: new Date().toISOString(), items: { ...state.cart }, total: totals().total });
+      store.set("abimart.orders", orders);
+      clearCart();
+      form.reset();
+      showResult("ok", "Thank you for your order!",
+        `Demo order <strong>${esc(id)}</strong> is confirmed. No payment was taken because the shop is in demo mode.`);
+      return;
+    }
+
+    setPlacing(true);
+    try {
+      const res = await callFunction("create-order", {
+        items: Object.entries(state.cart).map(([id, qty]) => ({ id, qty })),
+        customer,
+        promo: state.promo ? state.promo.code : ""
+      });
+      store.set("abimart.pending", { reference: res.reference, at: Date.now() });
+      window.location.assign(res.authorization_url);
+    } catch (e) {
+      setPlacing(false);
+      toast(e.message);
+      if (e.status === 409) refreshCatalog(); // stock changed; show the latest numbers
+    }
+  }
+
+  // Paystack sends the customer back to this page with ?reference=...
+  async function handlePaymentReturn() {
+    const params = new URLSearchParams(location.search);
+    const reference = params.get("reference") || params.get("trxref");
+    if (!reference || !API) return;
+    params.delete("reference");
+    params.delete("trxref");
+    const clean = location.pathname + (params.toString() ? `?${params}` : "") + location.hash;
+    history.replaceState(null, "", clean);
+
+    showResult("wait", "Checking your payment…", "This only takes a moment.");
+    try {
+      const r = await callFunction("verify-order", { reference });
+      const ref = `<strong>${esc(r.reference)}</strong>`;
+      if (r.status === "paid") {
+        clearCart();
+        store.set("abimart.pending", null);
+        showResult("ok", "Thank you for your order!",
+          `Order ${ref} is paid and confirmed. We'll email <strong>${esc(r.email)}</strong> when it ships.`);
+        refreshCatalog();
+      } else if (r.status === "pending") {
+        showResult("wait", "Payment not finished yet",
+          `We haven't received payment for order ${ref}. If you completed it, refresh this page in a minute. Your cart is still saved.`);
+      } else {
+        showResult("fail", "Payment didn't go through",
+          `Order ${ref} wasn't charged. Your cart is still saved, so you can try again.`);
+      }
+    } catch (e) {
+      showResult("wait", "We couldn't confirm your payment yet",
+        `${esc(e.message)} Your reference is <strong>${esc(reference)}</strong>.`);
+    }
+  }
+
+  async function refreshCatalog() {
+    try {
+      await loadCatalog();
+      indexProducts();
+      renderGrid();
+      renderCart();
+    } catch { /* keep what we have */ }
   }
 
   // ---------- Toast ----------
@@ -391,7 +553,7 @@
     t.textContent = text;
     t.classList.add("show");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove("show"), 2200);
+    toastTimer = setTimeout(() => t.classList.remove("show"), 3000);
   }
   function bump(sel) {
     const el = $(sel);
@@ -459,35 +621,66 @@
   form.addEventListener("input", e => {
     if (e.target.classList.contains("invalid")) { e.target.classList.remove("invalid"); e.target.removeAttribute("aria-invalid"); }
   });
-  form.addEventListener("change", e => {
-    if (e.target.name === "pay") $("#card-fields").hidden = e.target.value !== "card";
-  });
-  form.elements.card.addEventListener("input", e => {
-    const digits = e.target.value.replace(/\D/g, "").slice(0, 19);
-    e.target.value = digits.replace(/(.{4})/g, "$1 ").trim();
-  });
-  form.elements.exp.addEventListener("input", e => {
-    const d = e.target.value.replace(/\D/g, "").slice(0, 4);
-    e.target.value = d.length > 2 ? `${d.slice(0, 2)}/${d.slice(2)}` : d;
-  });
   form.addEventListener("submit", e => {
     e.preventDefault();
-    if (cartQty() === 0) return;
+    if (cartQty() === 0 || $("#place-order").disabled) return;
     if (validateCheckout(form)) placeOrder(form);
   });
 
-  $("#newsletter-form").addEventListener("submit", e => {
+  $("#newsletter-form").addEventListener("submit", async e => {
     e.preventDefault();
     const input = $("#nl-email");
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.value)) { toast("Please enter a valid email"); input.focus(); return; }
+    const email = input.value.trim().toLowerCase();
+    if (!EMAIL.test(email)) { toast("Please enter a valid email"); input.focus(); return; }
+    if (API) {
+      try {
+        await rest("newsletter_subscribers", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Prefer: "return=minimal" },
+          body: JSON.stringify({ email })
+        });
+      } catch (err) {
+        if (err.status !== 409) { toast("Couldn't subscribe right now. Please try again."); return; }
+        // 409 = already subscribed; treat as success.
+      }
+    }
     input.value = "";
     toast("Thanks! Your code is WELCOME10");
   });
 
+  // Paystack restores the page from the back/forward cache if the customer
+  // presses Back; re-enable the pay button.
+  window.addEventListener("pageshow", e => { if (e.persisted) setPlacing(false); });
+
   // ---------- Init ----------
-  $("#year").textContent = new Date().getFullYear();
-  renderCategories();
-  renderGrid();
-  renderCart();
-  renderWishBadge();
+  async function init() {
+    $("#year").textContent = new Date().getFullYear();
+    $("#mode-note").textContent = API
+      ? "Payments are processed securely by Paystack."
+      : "Demo mode: no real payments are processed.";
+    if (!API) $("#pay-note").textContent = "Demo mode: placing an order won't charge you. Connect Supabase and Paystack in config.js to take real payments.";
+    renderWishBadge();
+    renderCart();
+    setPlacing(false);
+
+    try {
+      await loadCatalog();
+    } catch (e) {
+      $("#result-count").textContent = "";
+      $("#empty").hidden = false;
+      $("#empty-msg").textContent = "We couldn't load products right now. Please refresh the page.";
+      $("#clear-filters").hidden = true;
+      console.error(e);
+      return;
+    }
+    state.loaded = true;
+    indexProducts();
+    categories = ["All", ...new Set(PRODUCTS.map(p => p.category)), "On sale"];
+    document.querySelectorAll(".js-free-ship").forEach(el => { el.textContent = fmt(CFG.freeShippingOver); });
+    renderCategories();
+    renderGrid();
+    renderCart();
+    handlePaymentReturn();
+  }
+  init();
 })();

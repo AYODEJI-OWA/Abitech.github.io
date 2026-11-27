@@ -40,16 +40,16 @@
         <div>
           <p class="eyebrow">Black Friday Week</p>
           <h1>Everyday essentials, <span>thoughtfully priced.</span></h1>
-          <p class="hero-sub">Free shipping on orders over $75. Use code <strong>WELCOME10</strong> for 10% off your first order.</p>
+          <p class="hero-sub">Free shipping on orders over <span class="js-free-ship">₦100,000</span>. Use code <strong>WELCOME10</strong> for 10% off your first order.</p>
           <div class="hero-actions">
             <a href="#catalog" class="btn btn-primary">Shop now</a>
             <button class="btn btn-ghost" data-jump="sale">View deals</button>
           </div>
         </div>
         <ul class="perks">
-          <li><strong>Free delivery</strong><span>On orders over $75</span></li>
+          <li><strong>Free delivery</strong><span>On orders over <span class="js-free-ship">₦100,000</span></span></li>
           <li><strong>30-day returns</strong><span>No questions asked</span></li>
-          <li><strong>Secure checkout</strong><span>Encrypted payments</span></li>
+          <li><strong>Secure checkout</strong><span>Card, bank transfer and USSD via Paystack</span></li>
         </ul>
       </div>
     </section>
@@ -68,10 +68,10 @@
           </select>
         </label>
       </div>
-      <p id="result-count" class="result-count" aria-live="polite"></p>
+      <p id="result-count" class="result-count" aria-live="polite">Loading products…</p>
       <div id="grid" class="grid"></div>
       <div id="empty" class="empty" hidden>
-        <p>No products match your search.</p>
+        <p id="empty-msg">No products match your search.</p>
         <button class="btn btn-ghost" id="clear-filters">Clear filters</button>
       </div>
     </section>
@@ -101,7 +101,7 @@
       <div><h3>Help</h3><ul><li>Shipping</li><li>Returns</li><li>Order tracking</li><li>Contact us</li></ul></div>
       <div><h3>Company</h3><ul><li><a href="../index.html">Portfolio</a></li><li><a href="https://abitech.hashnode.dev/">Blog</a></li></ul></div>
     </div>
-    <p class="container copyright">&copy; <span id="year"></span> AbiMart. Demo store, no real payments are processed.</p>
+    <p class="container copyright">&copy; <span id="year"></span> AbiMart. <span id="mode-note">Payments are processed securely by Paystack.</span></p>
   </footer>
 
   <!-- Overlay shared by drawer and modals -->
@@ -172,19 +172,7 @@
             </fieldset>
             <fieldset>
               <legend>Payment</legend>
-              <div class="pay-options">
-                <label class="radio"><input type="radio" name="pay" value="card" checked /> Card</label>
-                <label class="radio"><input type="radio" name="pay" value="transfer" /> Bank transfer</label>
-                <label class="radio"><input type="radio" name="pay" value="cod" /> Pay on delivery</label>
-              </div>
-              <div id="card-fields">
-                <label>Card number<input name="card" inputmode="numeric" placeholder="4242 4242 4242 4242" autocomplete="cc-number" /></label>
-                <div class="two">
-                  <label>Expiry<input name="exp" placeholder="MM/YY" autocomplete="cc-exp" /></label>
-                  <label>CVC<input name="cvc" inputmode="numeric" placeholder="123" autocomplete="cc-csc" /></label>
-                </div>
-                <p class="note">Demo store: no card is charged. Any number that passes the Luhn check works, e.g. 4242 4242 4242 4242.</p>
-              </div>
+              <p id="pay-note" class="pay-note">After you place your order you'll go to Paystack to pay securely by card, bank transfer or USSD. Your card details never touch this site.</p>
             </fieldset>
           </div>
           <aside class="summary">
@@ -198,16 +186,16 @@
             <div class="row"><span>Subtotal</span><span id="sum-subtotal"></span></div>
             <div class="row" id="sum-discount-row" hidden><span>Discount</span><span id="sum-discount"></span></div>
             <div class="row"><span>Shipping</span><span id="sum-shipping"></span></div>
-            <div class="row"><span>Tax</span><span id="sum-tax"></span></div>
+            <div class="row"><span id="sum-tax-label">VAT</span><span id="sum-tax"></span></div>
             <div class="row total"><span>Total</span><span id="sum-total"></span></div>
-            <button type="submit" class="btn btn-primary btn-block">Place order</button>
+            <button id="place-order" type="submit" class="btn btn-primary btn-block">Pay with Paystack</button>
           </aside>
         </div>
       </form>
       <div id="confirmation" class="confirmation" hidden>
-        <div class="check" aria-hidden="true">✓</div>
-        <h2>Thank you for your order!</h2>
-        <p>Order <strong id="order-id"></strong> is confirmed. A receipt has been sent to <strong id="order-email"></strong>.</p>
+        <div id="conf-icon" class="check" aria-hidden="true">✓</div>
+        <h2 id="conf-title">Thank you for your order!</h2>
+        <p id="conf-msg"></p>
         <button class="btn btn-primary" data-close>Back to shop</button>
       </div>
     </div>
@@ -215,6 +203,7 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+  <script src="config.js"></script>
   <script src="products.js"></script>
   <script src="app.js"></script>
 </body>
